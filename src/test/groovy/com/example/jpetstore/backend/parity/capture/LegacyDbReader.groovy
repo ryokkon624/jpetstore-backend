@@ -89,6 +89,11 @@ class LegacyDbReader implements Closeable {
                 itemId) as String
     }
 
+    /** itemIdの存在有無（#55 AC1 item-detail-missing・AC2 item-out-of-stock-addの前提検証に使う）。 */
+    boolean itemExists(String itemId) {
+        return (queryScalar("SELECT COUNT(*) FROM ITEM WHERE ITEMID = ?", itemId) as Number).longValue() == 1
+    }
+
     long sequenceNextId(String name) {
         return (queryScalar("SELECT NEXTID FROM SEQUENCE WHERE NAME = ?", name) as Number).longValue()
     }
