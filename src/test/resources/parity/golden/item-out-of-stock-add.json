@@ -1,0 +1,29 @@
+{
+  "scenario" : "item-out-of-stock-add",
+  "expectation" : "INTENDED_DIVERGENCE(ID-18)",
+  "divergenceId" : "ID-18",
+  "divergentFields" : [ "outcome", "httpStatus", "entries" ],
+  "capturedFrom" : {
+    "legacyCommit" : "9bdb187ef6de092e02f85687a9b44331899d4f83",
+    "capturedAt" : "2026-08-24T02:11:01.379582900Z"
+  },
+  "preconditions" : {
+    "EST-3" : {
+      "qtyForcedTo" : 0,
+      "qtyRestoredTo" : 10000
+    }
+  },
+  "snapshot" : {
+    "outcome" : "SUCCESS",
+    "inventoryDelta" : { },
+    "ordersCreated" : null,
+    "orderTotal" : null,
+    "lines" : [ ],
+    "entries" : [ {
+      "inStock" : "false",
+      "itemId" : "EST-3",
+      "quantity" : "1"
+    } ],
+    "httpStatus" : 200
+  }
+}

@@ -64,6 +64,27 @@ class ParityScenarios {
                     ["httpStatus", "stackTraceExposed"]), // R8b
             // #51 カート境界値（AC4・優先度は最後）
             new Scenario("cart-boundary", EQUIVALENT),
+            // #55 AC1: 台帳ID-14の観測点を1本足す(viewItem.do不正itemId->NPE->500+trace露出 / 新は404正規化)。
+            // 新側は既にCatalogControllerSpec:154で404を固定済み(SqlMapItemDao.getItem:39のitem==null側を
+            // 副次的に踏む=到達可能分岐1/3本目・AC-neg1により判断根拠にはしない)。読み取り専用でDBを
+            // 変更しないため採取順に依存しない。
+            new Scenario("item-detail-missing", "INTENDED_DIVERGENCE(ID-14)",
+                    ["httpStatus", "stackTraceExposed"]),
+            // #55 判断1: 台帳ID-14 as-is 3経路->4経路への訂正の4経路目。addItemToCart.doへ不正itemIdを渡すと
+            // isItemInStock(i!=null false側)->getItem(null)->Cart.addItem内item.getItemId()でNPE->500+trace。
+            // 新はPOST /api/cart/itemsが404に正規化する(CartControllerSpec:171で既に固定済み)。旧はNPEが
+            // itemMap.get(item.getItemId())到達前に発生するためカートへ何も追加されず、DBを変更しない
+            // (Cart.java:36参照)ため採取順に依存しない。
+            new Scenario("cart-add-missing-item", "INTENDED_DIVERGENCE(ID-14)",
+                    ["httpStatus", "stackTraceExposed"]),
+            // #55 AC2: 台帳ID-18の観測点(在庫切れでもカート追加可->追加不可・上限=在庫数)。
+            // 前処理でitemId=EST-3(既存シナリオが触らない・新側seedでもstock=0)の在庫を強制する。
+            // 論点A: 採取順は cart-boundary の後・W3(order-insufficient-stock)の直前に固定し、旧側も
+            // 前処理直前の値へ復元する(W3の「末尾・後始末なし」設計を壊さない・詳細は
+            // LegacyScenarioRunner#itemOutOfStockAddのjavadoc参照)。SqlMapItemDao.isItemInStock:30の
+            // i.intValue()>0 false側を踏む(到達可能分岐2/3本目)。
+            new Scenario("item-out-of-stock-add", "INTENDED_DIVERGENCE(ID-18)",
+                    ["outcome", "httpStatus", "entries"]),
             // 旧は成功し在庫デルタ/注文件数/合計/明細を持つが、新は失敗しこれらがすべて空になるため、
             // outcome/inventoryDeltaだけでなく成功時専用フィールド全てが宣言外の差分として扱われて
             // しまわないよう明示的に列挙する(Q4: 宣言と実測の完全一致が要求されるため)。

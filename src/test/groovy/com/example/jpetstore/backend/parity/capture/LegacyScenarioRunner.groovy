@@ -77,6 +77,12 @@ class LegacyScenarioRunner {
                 return new CaptureResult(cartBoundary())
             case "order-insufficient-stock":
                 return orderInsufficientStock()
+            case "item-detail-missing":
+                return itemDetailMissing()
+            case "item-out-of-stock-add":
+                return itemOutOfStockAdd()
+            case "cart-add-missing-item":
+                return cartAddMissingItem()
             default:
                 throw new IllegalArgumentException("LegacyScenarioRunner未対応のシナリオ: ${scenarioId}")
         }
@@ -612,6 +618,134 @@ class LegacyScenarioRunner {
         ParitySnapshot snapshot = new ParitySnapshot()
         snapshot.entries = []
         return snapshot
+    }
+
+    // ------------------------------------------------------------------
+    // #55 AC1/AC2/判断1: L4「穴/部分観測」由来の追加シナリオ
+    // ------------------------------------------------------------------
+
+    /**
+     * AC1: item-detail-missing。存在しないitemIdで{@code viewItem.do}を叩くと{@code getItem}がnullを
+     * 返し{@code item.getProduct()}でNPE→500＋スタックトレース露出（ID-14。{@code ViewItemAction.java}
+     * 実物で確認済み）。読み取り専用でDBを変更しないため採取順に依存しない（signonも不要・R4と同じ）。
+     */
+    private CaptureResult itemDetailMissing() {
+        http.resetSession()
+        String missingItemId = "NOPE"
+        if (db.itemExists(missingItemId)) {
+            throw new IllegalStateException(
+                    "item-detail-missingの前提が不成立: itemId=${missingItemId}がITEMに実在する。" +
+                            "goldenは書き出さない。")
+        }
+
+        def response = http.get("/viewItem.do?itemId=${missingItemId}")
+        int httpStatus = response.statusCode()
+        String html = response.body()
+        boolean stackTraceExposed = LegacyHtmlExtractor.containsStackTrace(html)
+        if (httpStatus != 500 || !stackTraceExposed) {
+            throw new IllegalStateException(
+                    "item-detail-missingのID-14実証が不成立: httpStatus=${httpStatus}, " +
+                            "stackTraceExposed=${stackTraceExposed}(期待値=500/true)。goldenは書き出さない。")
+        }
+
+        ParitySnapshot snapshot = new ParitySnapshot()
+        snapshot.httpStatus = httpStatus
+        snapshot.stackTraceExposed = stackTraceExposed
+
+        return new CaptureResult(snapshot, [
+                (missingItemId): [itemExists: false, legacyExceptionClass: "java.lang.NullPointerException"],
+        ])
+    }
+
+    /**
+     * 判断1: cart-add-missing-item。ID-14 as-isの4経路目（訂正履歴参照）。{@code addItemToCart.do}へ
+     * 存在しないitemIdを渡すと、{@code AddItemToCartAction.java:19}の{@code containsItemId}事前ガードで
+     * false（未追加のため）→{@code :26} {@code isItemInStock(itemId)}（{@code i != null}がfalseなので
+     * {@code false}を返すだけで例外にはならない）→{@code :27} {@code getItem(itemId)}がnullを返す→
+     * {@code :28} {@code cart.addItem(null, false)}→{@code Cart.java:36}
+     * {@code itemMap.get(item.getItemId())}でNPE→500＋trace露出。NPEは{@code itemMap.put}到達前に
+     * 発生するためカートへ何も追加されず、DBも変更しないため採取順に依存しない。
+     */
+    private CaptureResult cartAddMissingItem() {
+        http.resetSession()
+        http.postForm("/signon.do", [username: "j2ee", password: "j2ee"])
+        String missingItemId = "NOPE"
+        if (db.itemExists(missingItemId)) {
+            throw new IllegalStateException(
+                    "cart-add-missing-itemの前提が不成立: itemId=${missingItemId}がITEMに実在する。" +
+                            "goldenは書き出さない。")
+        }
+
+        def response = http.get("/addItemToCart.do?workingItemId=${missingItemId}")
+        int httpStatus = response.statusCode()
+        String html = response.body()
+        boolean stackTraceExposed = LegacyHtmlExtractor.containsStackTrace(html)
+        if (httpStatus != 500 || !stackTraceExposed) {
+            throw new IllegalStateException(
+                    "cart-add-missing-itemのID-14実証が不成立: httpStatus=${httpStatus}, " +
+                            "stackTraceExposed=${stackTraceExposed}(期待値=500/true)。goldenは書き出さない。")
+        }
+
+        ParitySnapshot snapshot = new ParitySnapshot()
+        snapshot.httpStatus = httpStatus
+        snapshot.stackTraceExposed = stackTraceExposed
+
+        return new CaptureResult(snapshot, [
+                (missingItemId): [itemExists: false, legacyExceptionClass: "java.lang.NullPointerException"],
+        ])
+    }
+
+    /**
+     * AC2: item-out-of-stock-add。台帳ID-18（在庫切れでもカート追加可・数量上限なし）。{@code EST-3}
+     * （既存シナリオが触らない・新側seedでもstock=0・{@code CartControllerSpec:154}と同一itemId）の
+     * 在庫を前処理で0へ強制し、{@code addItemToCart.do}が在庫ガード無しで追加できることを実証する。
+     *
+     * <p>論点A（採取順とitemIdの制約）: W3（{@code order-insufficient-stock}）は「採取順の最後に置き、
+     * 後始末（復元）を行わない」設計（{@code EST-1}の在庫を負値のまま残す＝証拠を消さないため）。本
+     * シナリオは駆動（{@code addItemToCart.do}）自体はDBを変更せず、DBを書き換えるのは前処理（在庫を
+     * 0へ強制するUPDATE）だけなので、前処理自体を復元しても証拠は消えない（決定論的に再現可能）。
+     * よって**旧側も復元する**（新側{@code orderInsufficientStock}が既に行っている「真の初期値へ
+     * 上書きし直す」作法と揃える。設計原則を統一し採取順への依存を無くす）。採取順はcart-boundaryの後・
+     * W3の直前に固定する（{@code ParityScenarios.ALL}の宣言順参照）。
+     */
+    private CaptureResult itemOutOfStockAdd() {
+        String itemId = "EST-3"
+        int qtyBefore = db.inventoryQty(itemId)
+        db.restoreInventoryQty(itemId, 0) // 前処理: 在庫を0へ強制セット(affected rows検査込み)
+
+        int qtyAfterForcing = db.inventoryQty(itemId)
+        if (qtyAfterForcing != 0) {
+            throw new IllegalStateException(
+                    "item-out-of-stock-addの前提が不成立: itemId=${itemId}の在庫=${qtyAfterForcing}が0でない" +
+                            "(在庫切れの状態を再現できていない)。goldenは書き出さない。")
+        }
+
+        http.resetSession()
+        http.postForm("/signon.do", [username: "j2ee", password: "j2ee"])
+        def response = http.get("/addItemToCart.do?workingItemId=${itemId}")
+        int httpStatus = response.statusCode()
+
+        String cartHtml = http.get("/viewCart.do").body()
+        List<Map<String, String>> cartRows = LegacyHtmlExtractor.extractCartRows(cartHtml)
+        if (httpStatus != 200 || cartRows != [[itemId: itemId, quantity: "1"]]) {
+            db.restoreInventoryQty(itemId, qtyBefore)
+            throw new IllegalStateException(
+                    "item-out-of-stock-addのID-18実証が不成立: httpStatus=${httpStatus}, cartRows=${cartRows}" +
+                            "(期待値=200/EST-3 qty=1、旧は在庫ガード無しで追加できるはず)。goldenは書き出さない。")
+        }
+
+        ParitySnapshot snapshot = new ParitySnapshot()
+        snapshot.outcome = "SUCCESS"
+        snapshot.httpStatus = httpStatus
+        // entriesに[itemId, quantity, inStock]でカート行を残し、「旧は在庫0と知りつつ追加した」ことを
+        // golden自体に記録する(在庫状態の証拠固定化。R8b/W3のstackTraceExposed固定化と同じ設計原則)。
+        snapshot.entries = [[itemId: itemId, quantity: "1", inStock: "false"]]
+
+        db.restoreInventoryQty(itemId, qtyBefore) // 後始末: 決定論的に復元可能(論点Aの判断根拠)
+
+        return new CaptureResult(snapshot, [
+                (itemId): [qtyForcedTo: 0, qtyRestoredTo: qtyBefore],
+        ])
     }
 
     /**

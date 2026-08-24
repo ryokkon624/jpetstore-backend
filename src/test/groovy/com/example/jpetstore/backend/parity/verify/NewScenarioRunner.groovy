@@ -68,6 +68,12 @@ class NewScenarioRunner {
                 return cartBoundary()
             case "order-insufficient-stock":
                 return orderInsufficientStock()
+            case "item-detail-missing":
+                return itemDetailMissing()
+            case "cart-add-missing-item":
+                return cartAddMissingItem()
+            case "item-out-of-stock-add":
+                return itemOutOfStockAdd()
             default:
                 throw new IllegalArgumentException("NewScenarioRunner未対応のシナリオ: ${scenarioId}")
         }
@@ -510,6 +516,121 @@ class NewScenarioRunner {
 
         ParitySnapshot snapshot = new ParitySnapshot()
         snapshot.entries = []
+        return snapshot
+    }
+
+    // ------------------------------------------------------------------
+    // #55 AC1/AC2/判断1: L4「穴/部分観測」由来の追加シナリオ
+    // ------------------------------------------------------------------
+
+    /**
+     * AC1: item-detail-missing。新は{@code GET /api/items/{id}}が存在しないitemIdで404に正規化する
+     * （{@code CatalogControllerSpec:154}で既に固定済み）。カタログ読取は未認証でも到達可能なため
+     * ログイン・カート操作は不要（R4/{@link #itemDetail}と同じ）。
+     *
+     * <p>SM verification④(Q2): {@code ParityComparator}は{@code diffFieldNames == declared}しか見ず
+     * 新側の値そのものをassertしないため、ここでitemIdが新側DBに実在しないこと・応答が実際に404で
+     * あることを直接assertし、新側が(例えば500/200等へ)退行してもComparatorのpassだけでは検知できない
+     * 穴を塞ぐ（fail-pathは実装フェーズでitemIdを実在するものへ差し替えて実証・後始末済み）。
+     */
+    private ParitySnapshot itemDetailMissing() {
+        String missingItemId = "NOPE"
+        if (db.itemExists(missingItemId)) {
+            throw new IllegalStateException(
+                    "item-detail-missingの前提が不成立: itemId=${missingItemId}が新側DBに実在する。" +
+                            "ID-14の観測点(404がitem不在起因であること)が成立しない。")
+        }
+
+        def response = http.get("/api/items/${missingItemId}")
+        if (response.statusCode() != 404) {
+            throw new IllegalStateException(
+                    "item-detail-missingのID-14実証が不成立: httpStatus=${response.statusCode()}" +
+                            "(期待値=404)。新側が退行している可能性がある。")
+        }
+
+        ParitySnapshot snapshot = new ParitySnapshot()
+        snapshot.httpStatus = response.statusCode()
+        snapshot.stackTraceExposed = containsLeakedException(response.body())
+        return snapshot
+    }
+
+    /**
+     * 判断1: cart-add-missing-item。ID-14 as-isの4経路目。新は{@code POST /api/cart/items}が存在しない
+     * itemIdで404に正規化する（{@code CartControllerSpec:171}で既に固定済み）。
+     *
+     * <p>SM verification④(Q2): 前提（itemIdが新側DBに実在しないこと）と応答が実際に404であることを
+     * 直接assertし、Comparatorのpassだけでは検知できない新側の退行を塞ぐ（旧側{@code
+     * LegacyScenarioRunner#cartAddMissingItem}と対称。fail-pathは実装フェーズで実在するitemIdへ
+     * 差し替えて実証・後始末済み）。
+     */
+    private ParitySnapshot cartAddMissingItem() {
+        db.clearCart(userId)
+        String missingItemId = "NOPE"
+        if (db.itemExists(missingItemId)) {
+            throw new IllegalStateException(
+                    "cart-add-missing-itemの前提が不成立: itemId=${missingItemId}が新側DBに実在する。" +
+                            "ID-14の観測点(404がitem不在起因であること)が成立しない。")
+        }
+
+        String json = /{"itemId":"${missingItemId}","quantity":1}/
+        def response = http.postJson("/api/cart/items", json)
+        if (response.statusCode() != 404) {
+            throw new IllegalStateException(
+                    "cart-add-missing-itemのID-14実証が不成立: httpStatus=${response.statusCode()}" +
+                            "(期待値=404)。新側が退行している可能性がある。")
+        }
+
+        ParitySnapshot snapshot = new ParitySnapshot()
+        snapshot.httpStatus = response.statusCode()
+        snapshot.stackTraceExposed = containsLeakedException(response.body())
+        return snapshot
+    }
+
+    /**
+     * AC2: item-out-of-stock-add。新側seedは{@code EST-3}が恒常的にstock=0（{@code
+     * V00_000_008__insert_catalog_master.sql}）のため前処理は不要（前提をDBへ問い合わせて確認するのみ・
+     * 旧側{@code LegacyScenarioRunner#itemOutOfStockAdd}は強制セット+復元が必要な点で非対称だが、
+     * これはlegacy seedが全item qty=10000のため意図的なもの＝#55 Refinementで確定済み）。
+     * {@code POST /api/cart/items}は在庫ガードで400を返し追加を拒否する（{@code
+     * CartControllerSpec:154}で既に固定済み）。旧はカートへ追加されるが新は追加されないため、
+     * {@code entries}は「追加試行後の実際のカート内容」をGET /api/cartで観測して記録する
+     * （旧=1行・新=0行という非対称そのものが証拠になる）。
+     *
+     * <p>SM verification④(Q2): 前提（EST-3の在庫が0であること）と応答が実際に400であることを直接
+     * assertし、Comparatorのpassだけでは検知できない新側の退行（例: 200/500等）を塞ぐ（fail-pathは
+     * 実装フェーズでin-stockなitemIdへ差し替えて実証・後始末済み）。
+     */
+    private ParitySnapshot itemOutOfStockAdd() {
+        db.clearCart(userId)
+        String itemId = "EST-3"
+        int qty = db.inventoryQty(itemId)
+        if (qty != 0) {
+            throw new IllegalStateException(
+                    "item-out-of-stock-addの前提が不成立(新側): itemId=${itemId}の在庫=${qty}が0でない" +
+                            "(在庫切れの状態を再現できていない)。")
+        }
+
+        String json = /{"itemId":"${itemId}","quantity":1}/
+        def response = http.postJson("/api/cart/items", json)
+        if (response.statusCode() != 400) {
+            throw new IllegalStateException(
+                    "item-out-of-stock-addのID-18実証が不成立(新側): httpStatus=${response.statusCode()}" +
+                            "(期待値=400)。新側が退行している可能性がある。")
+        }
+
+        JsonNode cart = MAPPER.readTree(http.get("/api/cart").body())
+        List<Map<String, String>> entries = cart.get("items").collect { JsonNode item ->
+            [itemId  : item.get("itemId").asText(), quantity: item.get("quantity").asText(),
+             inStock: (item.get("stockStatus").asText() != "OUT_STOCK").toString()] as Map<String, String>
+        }
+
+        ParitySnapshot snapshot = new ParitySnapshot()
+        snapshot.outcome = "FAILURE"
+        snapshot.httpStatus = response.statusCode()
+        snapshot.entries = entries
+
+        db.clearCart(userId)
+
         return snapshot
     }
 

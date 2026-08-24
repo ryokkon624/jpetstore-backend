@@ -47,6 +47,6 @@ class CatalogParitySpec extends ParityIntegrationTestBase {
 
         where:
         scenarioId << ["categories", "products-by-category", "items-by-product", "item-detail",
-                        "search-basic", "search-wildcard"]
+                        "search-basic", "search-wildcard", "item-detail-missing"]
     }
 }

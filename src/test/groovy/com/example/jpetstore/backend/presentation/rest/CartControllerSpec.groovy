@@ -450,6 +450,27 @@ class CartControllerSpec extends IntegrationTestBase {
                 .andExpect(status().isNotFound())
     }
 
+    def "ID-33: GET /api/cartは5件以上のカート行をページングなしで全件返す(旧はCart.java:22のsetPageSize(4)で4件/頁)"() {
+        given: "在庫100のアイテム6件(EST-1,4,5,6,7,8)を追加し旧の閾値4件を超える行数を作る"
+        ["EST-1", "EST-4", "EST-5", "EST-6", "EST-7", "EST-8"].each { String itemId ->
+            mockMvc.perform(post("/api/cart/items").with(csrf()).cookie(accessTokenCookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"itemId":"${itemId}","quantity":1}"""))
+                    .andExpect(status().isOk())
+        }
+
+        expect: "6件全てが1レスポンスで返る(page/totalPages相当のページング情報を持たない)"
+        def result = mockMvc.perform(get("/api/cart").cookie(accessTokenCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath('$.items.length()').value(6))
+                .andReturn()
+
+        and: "レスポンスJSONにページング用フィールド(page/totalPages)が存在しない"
+        def body = result.response.contentAsString.toLowerCase()
+        !body.contains('"page"')
+        !body.contains('"totalpages"')
+    }
+
     def "D1/ID-28: orderable EPのレスポンスに在庫数そのものは含まれない"() {
         given:
         def result = mockMvc.perform(get("/api/items/EST-2/orderable"))

@@ -19,8 +19,20 @@ class NewDbReader {
         return jdbcTemplate.queryForObject("SELECT quantity FROM t_inventory WHERE item_id = ?", Integer, itemId)
     }
 
+    /**
+     * 在庫をセットする。affected rowsを検査し、**0行なら例外でfailする**（{@code
+     * capture.LegacyDbReader#restoreInventoryQty}と対称の防御。SM verification対応と同じ規律＝
+     * itemId不一致・表定義変更等でUPDATEが黙って0行になり前提が静かに崩れる経路を塞ぐ。新側は
+     * {@code order-insufficient-stock}（W3）・{@code item-out-of-stock-add}の両方の前処理/後処理で
+     * 使われるため、この非対称の解消は#55 AC2のQ2〔前提assertを旧新両側に対称配置〕にも寄与する）。
+     */
     void setInventoryQty(String itemId, int qty) {
-        jdbcTemplate.update("UPDATE t_inventory SET quantity = ? WHERE item_id = ?", qty, itemId)
+        int affected = jdbcTemplate.update("UPDATE t_inventory SET quantity = ? WHERE item_id = ?", qty, itemId)
+        if (affected != 1) {
+            throw new IllegalStateException(
+                    "setInventoryQty(itemId=${itemId}, qty=${qty})の更新行数が${affected}(期待値=1)。" +
+                            "itemIdの不一致や表定義の変更等でUPDATEが対象行に当たっていない可能性がある。")
+        }
     }
 
     /** 本人の注文の最大order_id。1件も無ければnull。 */
@@ -63,6 +75,15 @@ class NewDbReader {
                         "(SELECT order_id FROM t_order WHERE user_id = ? AND order_id > ?)",
                 userId, baselineOrderId)
         jdbcTemplate.update("DELETE FROM t_order WHERE user_id = ? AND order_id > ?", userId, baselineOrderId)
+    }
+
+    /**
+     * itemIdの存在有無（#55 AC1 item-detail-missing・AC2 item-out-of-stock-addの前提検証に使う。
+     * SM verification対応: {@code capture.LegacyDbReader#itemExists}と対称に新側にも用意する）。
+     */
+    boolean itemExists(String itemId) {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM m_item WHERE item_id = ?", Integer, itemId)
+        return count != null && count > 0
     }
 
     /** AC10: シナリオ実行前後で本人のカート残留を除去する（F4対策の新側担当分）。 */
