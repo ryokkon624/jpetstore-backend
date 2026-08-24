@@ -91,11 +91,6 @@ class SessionStatelessSpec extends IntegrationTestBase {
     }
 
     /**
-     * {@code SessionManagementConfigurer}は{@code sessionCreationPolicy}が{@code STATELESS}のときだけ
-     * {@code SessionManagementFilter}自体をチェーンへ追加しない(Spring Securityのドキュメント化された挙動)。
-     * IF_REQUIRED/ALWAYS/NEVERに戻すとこのフィルタが追加され、本テストは赤くなる(実装フェーズで確認済み)。
-     */
-    /**
      * {@code SessionManagementFilter}自体は残るため（他の防御=session fixation対策等は無効化されない設計）
      * フィルタの有無では検知できない。かわりに{@code SecurityContextHolderFilter}が保持する
      * {@code SecurityContextRepository}の実装クラスを見る: {@code sessionCreationPolicy(STATELESS)}は
